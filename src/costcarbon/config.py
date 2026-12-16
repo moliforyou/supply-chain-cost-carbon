@@ -29,6 +29,15 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 # Kept apart from `data_dir`: moving where generated artifacts go must not hide them.
 REFERENCE_DIR = PROJECT_ROOT / "data" / "reference"
 
+# Every emission factor and price index the emissions stage uses, one row each with its
+# source. Only scripts/build_emission_factors.py writes it.
+EMISSION_FACTORS_CSV = REFERENCE_DIR / "emission_factors.csv"
+# The EPA supply chain factor file exactly as EPA published it, so the spend factors
+# can be checked against their source even if EPA moves the file.
+EPA_SUPPLY_CHAIN_CSV = (
+    REFERENCE_DIR / "epa" / "SupplyChainGHGEmissionFactors_v1.3.0_NAICS_CO2e_USD2022.csv"
+)
+
 
 @dataclass(frozen=True)
 class ArtifactPaths:
@@ -88,6 +97,10 @@ class ArtifactPaths:
     @property
     def plan_summary(self) -> Path:
         return self.reports / "plan_summary.json"
+
+    @property
+    def emissions_estimate(self) -> Path:
+        return self.reports / "emissions_estimate.json"
 
 
 class Settings(BaseSettings):

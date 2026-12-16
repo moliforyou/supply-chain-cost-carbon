@@ -129,7 +129,8 @@ Two choices worth knowing:
   the base network, the relaxation's bound lands 3,750 USD below the optimum as built,
   22,100 USD below without the tightening, and 67,900 USD below with a big-M of 10^9.
 - Every lane is priced by one function, `lane_cost_per_unit`. The objective and the
-  cost breakdown both use it. The carbon stage adds its term there.
+  cost breakdown both use it. The carbon stage adds a second term beside it: carbon
+  price x the lane's kg CO2e per unit from `emissions/coefficients.py`.
 
 Rail lanes carry a handling charge per tonne and a lower rate per tonne-km than truck,
 so rail wins long inbound lanes and loses short ones (break-even about 1,030 road km).
@@ -138,6 +139,50 @@ Halving every fixed cost opens 4; doubling them opens 2.
 
 **The solver** is CBC through PuLP, called from one function in
 `optimization/solver.py`. Swapping in Gurobi changes that function only.
+
+## Carbon estimation: two methods, one set of coefficients
+
+**Two methods, because we know different things about the two sources.** Freight is
+activity-based: tonne-km x kg CO2e per tonne-km. We know every lane's length and every
+shipment's weight. Purchased goods are spend-based: dollars x kg CO2e per dollar. We
+know what each factory charges and nothing about how it makes the goods. Freight is
+Scope 3 category 4 (upstream transportation and distribution), purchases category 1
+(purchased goods and services).
+
+**Coefficients, not totals.** `emissions/coefficients.py` is the only code that does
+emission math. It turns factors into kg CO2e per unit moved on each (lane, category)
+and per unit bought from each (factory, category), keyed like the optimizer's decision
+variables. The report multiplies them by the plan's flows. The carbon price stage will
+multiply the same coefficients by a price in the objective. The two cannot drift apart.
+
+**One factor file, built by a script.** No factor, GWP or price index is typed by hand.
+`scripts/build_emission_factors.py` downloads the EPA and BLS sources, checks the EPA
+files' sha256, and writes `data/reference/emission_factors.csv`: one row per factor
+with its source, version, URL and the row it came from. The transport rows also carry
+the arithmetic from CO2, CH4 and N2O to CO2e per tonne-km. A rerun rebuilds the file
+byte for byte. The README lists the sources.
+
+**Two factor sources behind one interface.** `FactorSource` asks three things: kg CO2e
+per dollar for a category, kg CO2e per tonne-km for a mode, and a year's price index.
+
+| | Local file (default) | Climatiq (when `CLIMATIQ_API_KEY` is set) |
+|---|---|---|
+| Works offline | Yes | No |
+| Spend factors | EPA v1.3.0, without margins | EPA v1.3, with margins (the only variant Climatiq carries) |
+| Transport factors | EPA Hub 2025, Table 8, AR5 GWPs | The same dataset, AR5 requested |
+| Price index | CPI-U from the file | CPI-U from the file |
+
+Climatiq picks the newest and then the highest factor when several match an activity,
+which would mean Cornerstone's continuation of the EPA data rather than EPA's own. So
+each request names the EPA dataset. The margins difference cannot be pinned away, and a
+key makes purchased goods come out higher.
+
+**On the base plan (seed 42)** the estimate is 1,448 t CO2e per 28 days. Purchased goods
+are 1,347 t (93%) and freight 101 t. Rail carries 47% of the tonne-km and emits 9% of
+the freight CO2e. Two consequences for the carbon price stage. First, a carbon price
+will push freight toward rail. Second, most of what it prices is spend-based, and a
+spend-based coefficient follows price: a factory that charges 3% less looks 3% greener
+for the same goods. Supplier-specific factors would fix that. Industry averages cannot.
 
 ## Library notes (checked December 2026)
 

@@ -57,6 +57,7 @@ def network(
             for f in factories
             for k in categories
         ),
+        purchase_price_year=2016,
         lanes=(
             *(
                 Lane(origin=f, destination=d, mode=mode, distance_km=km)

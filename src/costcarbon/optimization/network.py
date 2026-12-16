@@ -112,6 +112,10 @@ class Network(_Model):
     categories: tuple[Category, ...]
     modes: tuple[Mode, ...]
     purchase_prices: tuple[PurchasePrice, ...]
+    # The year whose dollars `purchase_prices` are in. Spend-based emission factors are
+    # kg CO2e per dollar of one particular year, so the emissions stage needs this to
+    # correct for inflation between the two.
+    purchase_price_year: int
     lanes: tuple[Lane, ...]
 
     @property
@@ -210,6 +214,10 @@ CATEGORIES = (
 
 # Median M5 sell price per unit over the last year of data, in USD.
 _M5_MEDIAN_SELL_PRICE = {"FOODS": 2.68, "HOUSEHOLD": 4.94, "HOBBIES": 3.97}
+# That year runs from mid-2015 to mid-2016. We call the prices 2016 dollars. Half a
+# year of inflation is small next to the six years between them and the 2022-dollar
+# emission factors, which the emissions stage corrects for.
+_PURCHASE_PRICE_YEAR = 2016
 # The retailer pays the factory 75% of the shelf price: a retail gross margin of about
 # 25%, typical for a mass merchant.
 _PURCHASE_SHARE_OF_SELL_PRICE = 0.75
@@ -370,5 +378,6 @@ def generate_network(seed: int) -> Network:
         categories=CATEGORIES,
         modes=MODES,
         purchase_prices=prices,
+        purchase_price_year=_PURCHASE_PRICE_YEAR,
         lanes=(*inbound, *outbound),
     )

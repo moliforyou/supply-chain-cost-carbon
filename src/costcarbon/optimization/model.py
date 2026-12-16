@@ -6,9 +6,10 @@ lane, what it all costs, and how the solve went. `build_model` writes the proble
 `solver.solve` solves it, and `plan_network` does both and reads the answer back.
 
 The cost of moving one unit down a lane is `lane_cost_per_unit`, and nothing else
-prices a lane. The objective and the cost breakdown both use it, so they agree. The
-emissions stage will compute tonne-km from the same flows and lanes, and the carbon
-price stage will add its term to this function.
+prices a lane in dollars. The objective and the cost breakdown both use it, so they
+agree. `emissions.coefficients` prices the same lanes in kg CO2e, keyed like
+`Variables` below, and the carbon price stage will add carbon price x those
+coefficients to the objective.
 """
 
 from collections import defaultdict

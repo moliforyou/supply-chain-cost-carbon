@@ -1,0 +1,67 @@
+import pytest
+
+from costcarbon.config import PROJECT_ROOT, REFERENCE_DIR, Settings
+
+
+@pytest.fixture
+def clean_env(monkeypatch):
+    for name in ("CLIMATIQ_API_KEY", "COSTCARBON_DATA_DIR", "COSTCARBON_SEED"):
+        monkeypatch.delenv(name, raising=False)
+    return monkeypatch
+
+
+def make_settings(**overrides) -> Settings:
+    # _env_file=None: tests must not depend on whatever is in the developer's .env.
+    return Settings(_env_file=None, **overrides)
+
+
+def test_defaults_run_offline(clean_env):
+    settings = make_settings()
+    assert settings.climatiq_api_key is None
+    assert settings.data_dir == PROJECT_ROOT / "data"
+    assert settings.seed == 42
+
+
+def test_relative_data_dir_resolves_against_repo_root_not_cwd(clean_env, tmp_path):
+    clean_env.chdir(tmp_path)
+    clean_env.setenv("COSTCARBON_DATA_DIR", "elsewhere")
+    assert make_settings().data_dir == PROJECT_ROOT / "elsewhere"
+
+
+def test_absolute_data_dir_is_kept(clean_env, tmp_path):
+    clean_env.setenv("COSTCARBON_DATA_DIR", str(tmp_path))
+    settings = make_settings()
+    assert settings.data_dir == tmp_path
+    assert settings.paths.processed == tmp_path / "processed"
+
+
+def test_blank_climatiq_key_means_unset(clean_env):
+    clean_env.setenv("CLIMATIQ_API_KEY", "   ")
+    assert make_settings().climatiq_api_key is None
+
+
+def test_climatiq_key_is_read_and_never_printed(clean_env):
+    clean_env.setenv("CLIMATIQ_API_KEY", "sk-test-123")
+    settings = make_settings()
+    assert settings.climatiq_api_key.get_secret_value() == "sk-test-123"
+    assert "sk-test-123" not in repr(settings)
+    assert "sk-test-123" not in str(settings.model_dump())
+
+
+def test_every_artifact_dir_lives_under_data_dir(clean_env):
+    paths = make_settings().paths
+    for name in ("raw", "processed", "models", "reports"):
+        assert getattr(paths, name).parent == paths.data_dir, name
+
+
+def test_committed_reference_dir_exists_in_the_repo():
+    assert REFERENCE_DIR.is_dir()
+    assert REFERENCE_DIR.is_relative_to(PROJECT_ROOT)
+
+
+def test_env_example_has_no_secret_values_and_env_is_ignored():
+    example = (PROJECT_ROOT / ".env.example").read_text()
+    lines = [line for line in example.splitlines() if line.startswith("CLIMATIQ_API_KEY")]
+    assert lines == ["CLIMATIQ_API_KEY="]
+    ignored = (PROJECT_ROOT / ".gitignore").read_text().splitlines()
+    assert ".env" in ignored

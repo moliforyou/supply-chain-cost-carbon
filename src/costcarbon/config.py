@@ -1,0 +1,100 @@
+"""Settings and artifact locations: the single source of configuration.
+
+Where it sits: every other module reads configuration from here and nowhere else.
+In: environment variables and an optional .env file. Out: a `Settings` object, plus
+`ArtifactPaths`, which names every file the pipeline writes and the API reads.
+
+Why one module: the pipeline (Dagster) and the API (Ray Serve) run in different
+processes, often started from different working directories. If each built its own
+paths, a renamed file would break serving silently. Here the writer and the reader
+share one definition, so "where is the latest forecast?" has exactly one answer.
+
+Secrets come only from the environment or .env (git-ignored). `.env.example` lists
+every variable without values.
+"""
+
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic import Field, SecretStr, field_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# src/costcarbon/config.py -> repo root. Relative paths resolve against this rather
+# than the current working directory, because Ray workers and Dagster run processes
+# do not inherit the cwd of the shell that launched them.
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+
+# Small inputs committed to git, such as the emission factor file and its source note.
+# Kept apart from `data_dir`: moving where generated artifacts go must not hide them.
+REFERENCE_DIR = PROJECT_ROOT / "data" / "reference"
+
+
+@dataclass(frozen=True)
+class ArtifactPaths:
+    """Where each pipeline stage keeps its outputs.
+
+    Everything here is generated and lives under `data_dir`, which is git-ignored.
+    Committed inputs live in `REFERENCE_DIR` instead. Each stage adds its file names
+    here as it is built.
+    """
+
+    data_dir: Path
+
+    @property
+    def raw(self) -> Path:
+        return self.data_dir / "raw"
+
+    @property
+    def processed(self) -> Path:
+        return self.data_dir / "processed"
+
+    @property
+    def models(self) -> Path:
+        return self.data_dir / "models"
+
+    @property
+    def reports(self) -> Path:
+        return self.data_dir / "reports"
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. Override any field with a COSTCARBON_<FIELD> variable."""
+
+    model_config = SettingsConfigDict(
+        env_prefix="COSTCARBON_",
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    data_dir: Path = Path("data")
+    seed: int = 42
+
+    # Read from the bare name CLIMATIQ_API_KEY (no prefix) because that is the name the
+    # Climatiq docs use. SecretStr keeps the key out of logs and reprs.
+    climatiq_api_key: SecretStr | None = Field(default=None, validation_alias="CLIMATIQ_API_KEY")
+
+    @field_validator("data_dir")
+    @classmethod
+    def _anchor_to_project_root(cls, value: Path) -> Path:
+        return value if value.is_absolute() else PROJECT_ROOT / value
+
+    @field_validator("climatiq_api_key", mode="before")
+    @classmethod
+    def _blank_means_unset(cls, value: object) -> object:
+        # A copied .env.example leaves `CLIMATIQ_API_KEY=` blank. Treat that as "no key"
+        # so the offline EPA path stays the default instead of failing at request time.
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @property
+    def paths(self) -> ArtifactPaths:
+        return ArtifactPaths(self.data_dir)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Process-wide settings, read once. Tests build `Settings(...)` directly instead."""
+    return Settings()

@@ -1,0 +1,26 @@
+# Python / tooling
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets: only .env.example is committed
+.env
+
+# Generated data and artifacts. Small fixtures and the committed reference
+# data (emission factors with their source) are the only data in git.
+data/*
+!data/fixtures/
+!data/reference/
+
+# Dagster run storage and logs (DAGSTER_HOME)
+.dagster_home/
+
+# OS / editor
+.DS_Store
+.idea/
+.vscode/

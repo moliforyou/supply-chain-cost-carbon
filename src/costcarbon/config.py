@@ -65,6 +65,18 @@ class ArtifactPaths:
     def reports(self) -> Path:
         return self.data_dir / "reports"
 
+    @property
+    def forecaster(self) -> Path:
+        return self.models / "forecaster.pkl"
+
+    @property
+    def model_selection(self) -> Path:
+        return self.reports / "model_selection.parquet"
+
+    @property
+    def demand_forecast(self) -> Path:
+        return self.processed / "demand_forecast.parquet"
+
 
 class Settings(BaseSettings):
     """Runtime configuration. Override any field with a COSTCARBON_<FIELD> variable."""
@@ -84,6 +96,11 @@ class Settings(BaseSettings):
     # patterns. Two years of history lets weekly and yearly patterns repeat at least twice.
     items_per_category: PositiveInt = 5
     history_days: PositiveInt = 730
+
+    # Days ahead to forecast, and the length of the backtest holdout. 28 is M5's own
+    # horizon. Four whole weeks hold every weekday four times, and a month is the span a
+    # distribution plan covers.
+    forecast_horizon: PositiveInt = 28
 
     # Read from the bare name CLIMATIQ_API_KEY (no prefix) because that is the name the
     # Climatiq docs use. SecretStr keeps the key out of logs and reprs.

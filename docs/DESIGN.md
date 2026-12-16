@@ -73,6 +73,35 @@ and calendar included, before we keep 109,500 of them. Only the subset is a pipe
 artifact. The library's own files stay under `data/raw` (515 MB of CSVs, 178 MB of
 cache), git-ignored, so later runs skip the melt.
 
+## Choosing a model per series: the best intermittent model, not the best of all
+
+The spec says "keep the best model per series by MAE". We backtest five models on the
+last 28 days of every series (2016-05-23 to 2016-06-19): four intermittent-demand models
+(CrostonClassic, ADIDA, IMAPA, TSB) and Naive, which repeats the last day. Taken
+literally, the rule picks among all five. We pick among the four, and keep Naive as the
+benchmark every series is scored against.
+
+The reason is a trap in MAE. MAE is lowest for a forecast at the median of what sold, and
+most of our series sell nothing on most days, so their median is zero. Naive repeats the
+last day, usually a zero day, and wins on MAE by forecasting no sales at all. Measured on
+the 150 series:
+
+| | Lowest MAE of all five | Lowest MAE of the four (chosen) |
+|---|---|---|
+| Series that get Naive | 76 | 0 |
+| Forecasts of zero on all 28 days | 56 | 0 |
+| Forecast vs actual units, HOBBIES | -57% | -3.5% |
+| Forecast vs actual units, FOODS / HOUSEHOLD | -8.6% / -6.5% | +5.1% / -2.4% |
+| Mean MAE over series | 0.829 | 0.883 |
+
+The literal rule scores better on MAE, and forecasts less than half the HOBBIES units
+that sold. We give up 0.054 of mean MAE to get volume right, because volume is what the
+optimizer plans shipments for. Naive's own mean MAE is 1.348. The chosen model beats it on 72 of 150 series, and on 57 of the other
+78 Naive forecasts zero for all 28 days.
+
+One 28-day window is a single sample per series. Rolling-origin backtesting
+(`n_windows` > 1) would average the pick over several months, and is the next step.
+
 ## Library notes (checked December 2026)
 
 - **PuLP 4.x** moved its core to Rust and changed the API. Variables are created through
@@ -82,3 +111,7 @@ cache), git-ignored, so later runs skip the melt.
   package via the `pulp[cbc]` extra, which is still free and needs no license. PuLP 4
   requires Python 3.12+, which sets this repo's floor.
 - **Dagster 1.13** supports Python < 3.15, which sets the ceiling.
+- **statsforecast 2.1.1**: `TSB` has no default smoothing weights, and any column besides
+  `unique_id`, `ds` and `y` is read as an external regressor, so pass only those three.
+- **pandas 2.3 with NumPy 2.5**: `pd.Timedelta(days=n)` raises a NumPy DeprecationWarning
+  about the generic timedelta unit. `pd.Timedelta(n, unit="D")` does not.

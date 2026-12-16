@@ -12,6 +12,7 @@ def clean_env(monkeypatch):
         "COSTCARBON_SEED",
         "COSTCARBON_ITEMS_PER_CATEGORY",
         "COSTCARBON_HISTORY_DAYS",
+        "COSTCARBON_FORECAST_HORIZON",
     ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
@@ -42,8 +43,11 @@ def test_absolute_data_dir_is_kept(clean_env, tmp_path):
     assert settings.paths.processed == tmp_path / "processed"
 
 
-@pytest.mark.parametrize("name", ["COSTCARBON_ITEMS_PER_CATEGORY", "COSTCARBON_HISTORY_DAYS"])
-def test_sample_size_must_be_positive(clean_env, name):
+@pytest.mark.parametrize(
+    "name",
+    ["COSTCARBON_ITEMS_PER_CATEGORY", "COSTCARBON_HISTORY_DAYS", "COSTCARBON_FORECAST_HORIZON"],
+)
+def test_sizes_must_be_positive(clean_env, name):
     clean_env.setenv(name, "0")
     with pytest.raises(ValidationError):
         make_settings()

@@ -1,8 +1,9 @@
 """Writing pipeline artifacts to disk, safely.
 
-Where it sits: every stage that saves a DataFrame calls `write_parquet`, starting with
-data prep (raw subset and clean sales). In: a DataFrame and a target path from
-`config.ArtifactPaths`. Out: a Parquet file at that path.
+Where it sits: every stage that saves an artifact calls this module. Data prep saves the
+raw subset and clean sales with `write_parquet`, and forecasting saves its forecast the
+same way and its fitted models with `write_bytes`. In: a DataFrame or bytes, and a target
+path from `config.ArtifactPaths`. Out: a file at that path.
 
 Why Parquet and not CSV: Parquet stores each column's type, so dates come back as dates
 and strings as strings, with no parsing rules for the reader to repeat. It is columnar
@@ -25,6 +26,13 @@ import pandas as pd
 
 
 def write_parquet(df: pd.DataFrame, path: Path) -> None:
+    # index=False: the row index carries no meaning here, so storing it would only
+    # add a column every reader has to drop. Building the file in memory first is fine
+    # at this project's sizes: the largest Parquet file, clean sales, is 85 KB.
+    write_bytes(df.to_parquet(index=False), path)
+
+
+def write_bytes(data: bytes, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     # Same directory as the target: os.replace is only atomic within one filesystem.
     # A unique name, so two runs writing at once never share a temp file. The dot prefix
@@ -33,9 +41,7 @@ def write_parquet(df: pd.DataFrame, path: Path) -> None:
     # so a server running as another user could not read the artifact.
     tmp = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
     try:
-        # index=False: the row index carries no meaning here, so storing it would only
-        # add a column every reader has to drop.
-        df.to_parquet(tmp, index=False)
+        tmp.write_bytes(data)
         os.replace(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)

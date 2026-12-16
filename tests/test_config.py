@@ -1,11 +1,18 @@
 import pytest
+from pydantic import ValidationError
 
 from costcarbon.config import PROJECT_ROOT, REFERENCE_DIR, Settings
 
 
 @pytest.fixture
 def clean_env(monkeypatch):
-    for name in ("CLIMATIQ_API_KEY", "COSTCARBON_DATA_DIR", "COSTCARBON_SEED"):
+    for name in (
+        "CLIMATIQ_API_KEY",
+        "COSTCARBON_DATA_DIR",
+        "COSTCARBON_SEED",
+        "COSTCARBON_ITEMS_PER_CATEGORY",
+        "COSTCARBON_HISTORY_DAYS",
+    ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
 
@@ -33,6 +40,13 @@ def test_absolute_data_dir_is_kept(clean_env, tmp_path):
     settings = make_settings()
     assert settings.data_dir == tmp_path
     assert settings.paths.processed == tmp_path / "processed"
+
+
+@pytest.mark.parametrize("name", ["COSTCARBON_ITEMS_PER_CATEGORY", "COSTCARBON_HISTORY_DAYS"])
+def test_sample_size_must_be_positive(clean_env, name):
+    clean_env.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        make_settings()
 
 
 def test_blank_climatiq_key_means_unset(clean_env):

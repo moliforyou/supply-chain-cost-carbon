@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/costcarbon/config.py -> repo root. Relative paths resolve against this rather
@@ -50,6 +50,14 @@ class ArtifactPaths:
         return self.data_dir / "processed"
 
     @property
+    def raw_sales(self) -> Path:
+        return self.raw / "sales_subset.parquet"
+
+    @property
+    def clean_sales(self) -> Path:
+        return self.processed / "clean_sales.parquet"
+
+    @property
     def models(self) -> Path:
         return self.data_dir / "models"
 
@@ -70,6 +78,12 @@ class Settings(BaseSettings):
 
     data_dir: Path = Path("data")
     seed: int = 42
+
+    # The M5 subset. 5 items x 3 categories x 10 stores = 150 store-item series: small
+    # enough that forecasting and the LP stay fast on a laptop, large enough to show real
+    # patterns. Two years of history lets weekly and yearly patterns repeat at least twice.
+    items_per_category: PositiveInt = 5
+    history_days: PositiveInt = 730
 
     # Read from the bare name CLIMATIQ_API_KEY (no prefix) because that is the name the
     # Climatiq docs use. SecretStr keeps the key out of logs and reprs.

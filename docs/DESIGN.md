@@ -32,8 +32,9 @@ report) that could drift apart. A gives each piece of state one owner.
 - **Configuration and file locations**: only `config.py`. Every artifact path is a
   property of `ArtifactPaths`. Relative paths resolve against the repo root, because
   Ray workers and Dagster run processes do not share the shell's working directory.
-- **Data validation**: one function in `data` returns the list of problems. The pipeline
-  raises on it, and the Dagster asset checks report it. One rulebook, two callers.
+- **Data validation**: one registry of named rules in `data/validate.py`. The pipeline
+  raises when any rule fails, and the Dagster stage turns each rule into its own asset
+  check. One rulebook, two callers.
 - **Emission math**: one function in `emissions` turns factors into "kg CO2e per unit on
   this lane / from this factory". The optimizer prices those coefficients in its
   objective, and the emissions report multiplies the same coefficients by the chosen
@@ -42,6 +43,35 @@ report) that could drift apart. A gives each piece of state one owner.
 - **The solver call**: one function in `optimization`. CBC today; Gurobi means changing
   that function only.
 - **Serving never trains.** It loads fitted models and the synthetic network from disk.
+
+## Loading M5: the library's loader, then sample
+
+We need 150 store-item series out of M5's 30,490. Two ways to get them:
+
+**A. Call `M5.load`, then sample (chosen).** Nixtla's `datasetsforecast` downloads the
+50 MB archive, joins sales to the calendar and weekly prices, melts all 30,490 series
+into long format, and caches the result as Parquet. `data/m5.py` samples from that frame.
+
+**B. Download the archive, sample the wide CSV, melt only the sample.** Far less memory,
+because 30,340 series are dropped before they are ever melted.
+
+B is cheaper, but it re-implements the calendar join, the price join and the
+leading-zero trim. Those are where M5's quirks live: the trim decides which products
+count as established, and the price join is what could leave gaps inside a series. In A
+they arrive as the library defines them, visible in the data for sampling and cleaning
+to handle. In B we would make the same choices silently, inside our own loader.
+
+The cost of A, measured with `/usr/bin/time -l` on a 16 GB laptop:
+
+| | Runs | Wall time | Peak RAM |
+|---|---|---|---|
+| First run (download, melt all series, write the library cache) | 2 | 24 to 25 s | 6.3 to 6.5 GB |
+| Later runs (read the library cache) | 3 | 1.7 to 1.8 s | 4.4 to 4.5 GB |
+
+Most of the later-run memory is the library reading back all 47.6 million rows, prices
+and calendar included, before we keep 109,500 of them. Only the subset is a pipeline
+artifact. The library's own files stay under `data/raw` (515 MB of CSVs, 178 MB of
+cache), git-ignored, so later runs skip the melt.
 
 ## Library notes (checked December 2026)
 

@@ -13,6 +13,8 @@ def clean_env(monkeypatch):
         "COSTCARBON_ITEMS_PER_CATEGORY",
         "COSTCARBON_HISTORY_DAYS",
         "COSTCARBON_FORECAST_HORIZON",
+        "COSTCARBON_SOLVER_TIME_LIMIT_SECONDS",
+        "COSTCARBON_SOLVER_MIP_GAP",
     ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
@@ -49,6 +51,23 @@ def test_absolute_data_dir_is_kept(clean_env, tmp_path):
 )
 def test_sizes_must_be_positive(clean_env, name):
     clean_env.setenv(name, "0")
+    with pytest.raises(ValidationError):
+        make_settings()
+
+
+def test_solver_limits_default_and_reject_impossible_values(clean_env):
+    settings = make_settings()
+    assert settings.solver_time_limit_seconds == 30
+    assert settings.solver_mip_gap == 1e-4
+
+    # A zero gap is allowed: it asks for a proven optimum.
+    clean_env.setenv("COSTCARBON_SOLVER_MIP_GAP", "0")
+    assert make_settings().solver_mip_gap == 0
+    clean_env.setenv("COSTCARBON_SOLVER_MIP_GAP", "-0.01")
+    with pytest.raises(ValidationError):
+        make_settings()
+    clean_env.delenv("COSTCARBON_SOLVER_MIP_GAP")
+    clean_env.setenv("COSTCARBON_SOLVER_TIME_LIMIT_SECONDS", "0")
     with pytest.raises(ValidationError):
         make_settings()
 

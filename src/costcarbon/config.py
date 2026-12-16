@@ -17,7 +17,7 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, PositiveInt, SecretStr, field_validator
+from pydantic import Field, NonNegativeFloat, PositiveInt, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # src/costcarbon/config.py -> repo root. Relative paths resolve against this rather
@@ -77,6 +77,18 @@ class ArtifactPaths:
     def demand_forecast(self) -> Path:
         return self.processed / "demand_forecast.parquet"
 
+    @property
+    def network(self) -> Path:
+        return self.processed / "network.json"
+
+    @property
+    def plan_flows(self) -> Path:
+        return self.processed / "plan_flows.parquet"
+
+    @property
+    def plan_summary(self) -> Path:
+        return self.reports / "plan_summary.json"
+
 
 class Settings(BaseSettings):
     """Runtime configuration. Override any field with a COSTCARBON_<FIELD> variable."""
@@ -101,6 +113,14 @@ class Settings(BaseSettings):
     # horizon. Four whole weeks hold every weekday four times, and a month is the span a
     # distribution plan covers.
     forecast_horizon: PositiveInt = 28
+
+    # When the optimizer stops: after this many seconds, or once the plan in hand is
+    # proven within this fraction of the best possible plan (0.0001 = 0.01%), whichever
+    # comes first. optimization/solver.py explains both. The base network solves to
+    # proven optimality in well under a second, so neither limit binds today. They
+    # bound the cost of a larger network or an API request.
+    solver_time_limit_seconds: PositiveInt = 30
+    solver_mip_gap: NonNegativeFloat = 1e-4
 
     # Read from the bare name CLIMATIQ_API_KEY (no prefix) because that is the name the
     # Climatiq docs use. SecretStr keeps the key out of logs and reprs.

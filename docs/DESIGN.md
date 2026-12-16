@@ -102,6 +102,43 @@ optimizer plans shipments for. Naive's own mean MAE is 1.348. The chosen model b
 One 28-day window is a single sample per series. Rolling-origin backtesting
 (`n_windows` > 1) would average the pick over several months, and is the next step.
 
+## Network optimization: a synthetic network and a strong MILP
+
+**The network is synthetic.** M5 gives each store's state and nothing about where goods
+come from. `optimization/network.py` generates 3 factories, 5 candidate DCs and the 10
+M5 stores from a seed: each site sits near a real city (with seeded jitter), and every
+capacity, cost and price is an assumption written next to its reason. The plan shows
+how the method trades fixed cost against freight. It says nothing about Walmart's real
+network. The network is saved with the plan (`network.json`), so a plan can always be
+read against the exact network it was made on.
+
+**Demand is expanded to the full M5 range.** The forecast covers 15 of the 3,049 items
+M5 sells per store, about 5,300 units a month. At that size no DC is worth its rent.
+`optimization/demand.py` scales each category by (M5 items in the category / items
+sampled), which gives about 1.35 million units (900 t) per 28 days. That is a rough
+expansion: the sampler takes established sellers, so it likely runs high.
+
+**The model** is a capacitated facility-location MILP: open DCs (binary, with a fixed
+cost), ship factory -> DC by truck or rail and DC -> store by truck, meet demand
+exactly, respect capacities. The full formulation, and why each constraint is there,
+is the comment block in [`optimization/model.py`](../src/costcarbon/optimization/model.py).
+Two choices worth knowing:
+
+- The DC capacity doubles as the big-M that links flow to `open[d]`, and a per-pair
+  constraint `y[d,s,k] <= demand[s,k] open[d]` tightens the LP relaxation. Measured on
+  the base network, the relaxation's bound lands 3,750 USD below the optimum as built,
+  22,100 USD below without the tightening, and 67,900 USD below with a big-M of 10^9.
+- Every lane is priced by one function, `lane_cost_per_unit`. The objective and the
+  cost breakdown both use it. The carbon stage adds its term there.
+
+Rail lanes carry a handling charge per tonne and a lower rate per tonne-km than truck,
+so rail wins long inbound lanes and loses short ones (break-even about 1,030 road km).
+On the base network the plan opens 3 of 5 DCs and sends 28% of inbound units by rail.
+Halving every fixed cost opens 4; doubling them opens 2.
+
+**The solver** is CBC through PuLP, called from one function in
+`optimization/solver.py`. Swapping in Gurobi changes that function only.
+
 ## Library notes (checked December 2026)
 
 - **PuLP 4.x** moved its core to Rust and changed the API. Variables are created through
@@ -110,6 +147,11 @@ One 28-day window is a single sample per series. Rolling-origin backtesting
   with a status enum. CBC is no longer inside the PuLP wheel. It comes from the `cbcbox`
   package via the `pulp[cbc]` extra, which is still free and needs no license. PuLP 4
   requires Python 3.12+, which sets this repo's floor.
+- **CBC via PuLP 4.3**: `LpSolveStats.best_bound` is read from CBC's log, so it stays
+  `None` unless `COIN_CMD` gets a `logPath`. A solve that stops within `gapRel` reports
+  `GapLimit`, not `Optimal`. CBC writes its solution file with `%15.8g`, 8 significant
+  digits, so a flow of 159,148.644 units comes back as 159,148.64. Demand is rounded to
+  whole units for that reason (see `optimization/demand.py`).
 - **Dagster 1.13** supports Python < 3.15, which sets the ceiling.
 - **statsforecast 2.1.1**: `TSB` has no default smoothing weights, and any column besides
   `unique_id`, `ds` and `y` is read as an external regressor, so pass only those three.

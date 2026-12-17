@@ -1,45 +1,26 @@
 """Run the cost vs carbon trade-off from the shell: `uv run python -m costcarbon.tradeoff`.
 
-Where it sits: the entry point for step 5 until the Dagster stage wraps the same
-functions in an asset (`tradeoff_report`). In: the network saved by step 3, the demand
-forecast from step 2, the emission factors (the committed file, or Climatiq when
-CLIMATIQ_API_KEY is set), and `Settings` (carbon prices, solver limits). Out: the
-table as Parquet, the chart as PNG, and the table on stdout.
+Where it sits: the command-line entry point for step 5. It runs the same step function
+(`steps.tradeoff_report`) as the Dagster asset of that name. In: the network saved by
+step 3, the demand forecast from step 2, the emission factors (the committed file, or
+Climatiq when CLIMATIQ_API_KEY is set), and `Settings` (carbon prices, solver limits).
+Out: the table as Parquet, the chart as PNG, and the table on stdout.
 """
 
 import pandas as pd
 
+from costcarbon import steps
 from costcarbon.config import get_settings
-from costcarbon.emissions.coefficients import emission_coefficients
-from costcarbon.emissions.factors import factor_source
-from costcarbon.optimization.demand import store_demand
-from costcarbon.optimization.network import Network
-from costcarbon.storage import write_bytes, write_parquet
-from costcarbon.tradeoff.chart import tradeoff_chart
-from costcarbon.tradeoff.sweep import tradeoff_table
 
 
 def main() -> None:
     settings = get_settings()
     paths = settings.paths
 
-    network = Network.model_validate_json(paths.network.read_bytes())
-    demand = store_demand(pd.read_parquet(paths.demand_forecast))
-    coefficients = emission_coefficients(network, factor_source(settings))
-    table = tradeoff_table(
-        network,
-        demand,
-        coefficients,
-        settings.carbon_prices_usd_per_t,
-        time_limit_seconds=settings.solver_time_limit_seconds,
-        mip_gap=settings.solver_mip_gap,
-    )
-    write_parquet(table, paths.tradeoff_table)
-    note = f"Synthetic network, seed {settings.seed}. {settings.forecast_horizon}-day plan."
-    write_bytes(tradeoff_chart(table, note=note), paths.tradeoff_chart)
+    table, factors = steps.tradeoff_report(settings)
 
     print(
-        f"factors:          {coefficients.factors.source}\n"
+        f"factors:          {factors.source}\n"
         f"{_readable(table)}\n"
         f"table:            {paths.tradeoff_table}\n"
         f"chart:            {paths.tradeoff_chart}"

@@ -1,9 +1,10 @@
 """Run forecasting from the shell: `uv run python -m costcarbon.forecasting`.
 
-Where it sits: the entry point for step 2 until the Dagster stage wraps the same
-functions in assets. In: clean sales from step 1, and `Settings` (horizon, data dir).
-Out: the fitted forecaster, the per-series model selection report and the demand
-forecast, under the data dir, and a short summary on stdout.
+Where it sits: the command-line entry point for step 2. It runs the same step function
+(`steps.demand_forecast`) as the Dagster asset of that name. In: clean sales from step 1,
+and `Settings` (horizon, data dir). Out: the fitted forecaster, the per-series model
+selection report and the demand forecast, under the data dir, and a short summary on
+stdout.
 
 The summary sets the forecast next to the last `horizon` days of actual sales per
 category. That is a sanity check on volume, not an accuracy score. A forecast whose
@@ -12,10 +13,8 @@ total is far off recent sales would mislead the plan however well it scores day 
 
 import pandas as pd
 
+from costcarbon import steps
 from costcarbon.config import get_settings
-from costcarbon.forecasting.backtest import backtest, select_models
-from costcarbon.forecasting.forecaster import Forecaster
-from costcarbon.storage import write_parquet
 
 
 def main() -> None:
@@ -23,15 +22,10 @@ def main() -> None:
     paths = settings.paths
     horizon = settings.forecast_horizon
 
+    selection, forecast = steps.demand_forecast(settings)
+
+    # Only the summary needs actual sales: the volume check below.
     sales = pd.read_parquet(paths.clean_sales)
-    selection = select_models(backtest(sales, horizon))
-    forecaster = Forecaster.fit(sales, selection)
-    forecast = forecaster.predict_all(horizon)
-
-    forecaster.save(paths.forecaster)
-    write_parquet(selection, paths.model_selection)
-    write_parquet(forecast, paths.demand_forecast)
-
     recent = sales[sales["ds"] > sales["ds"].max() - pd.Timedelta(horizon, unit="D")]
     volume = (
         pd.DataFrame(

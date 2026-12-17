@@ -1,39 +1,21 @@
 """Run network optimization from the shell: `uv run python -m costcarbon.optimization`.
 
-Where it sits: the entry point for step 3 until the Dagster stage wraps the same
-functions in assets. In: the demand forecast from step 2, and `Settings` (seed, solver
-limits, data dir). Out: the synthetic network as JSON, the plan's flows as Parquet, the
-plan summary as JSON, and a short summary on stdout.
-
-The network is saved next to the plan so the API, and anyone reading the plan, sees the
-exact network it was planned on.
+Where it sits: the command-line entry point for step 3. It runs the same step function
+(`steps.network_plan`) as the Dagster asset of that name. In: the demand forecast from
+step 2, and `Settings` (seed, solver limits, data dir). Out: the synthetic network as
+JSON, the plan's flows as Parquet, the plan summary as JSON, and a short summary on
+stdout.
 """
 
-import pandas as pd
-
+from costcarbon import steps
 from costcarbon.config import get_settings
-from costcarbon.optimization.demand import store_demand
-from costcarbon.optimization.model import plan_network
-from costcarbon.optimization.network import generate_network
-from costcarbon.storage import write_bytes, write_parquet
 
 
 def main() -> None:
     settings = get_settings()
     paths = settings.paths
 
-    network = generate_network(settings.seed)
-    write_bytes(network.model_dump_json(indent=2).encode(), paths.network)
-
-    demand = store_demand(pd.read_parquet(paths.demand_forecast))
-    plan = plan_network(
-        network,
-        demand,
-        time_limit_seconds=settings.solver_time_limit_seconds,
-        mip_gap=settings.solver_mip_gap,
-    )
-    write_parquet(plan.flows, paths.plan_flows)
-    write_bytes(plan.summary.model_dump_json(indent=2).encode(), paths.plan_summary)
+    network, demand, plan = steps.network_plan(settings)
 
     summary = plan.summary
     factories = {factory.id for factory in network.factories}

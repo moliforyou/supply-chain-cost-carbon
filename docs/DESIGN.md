@@ -7,9 +7,10 @@ The shape of the codebase, the alternative we rejected, and why. `HOW_IT_WORKS.m
 
 **A. Plain-function core, thin framework shells (chosen).**
 `data`, `forecasting`, `optimization` and `emissions` are plain Python functions over
-DataFrames and dataclasses. They import neither Dagster nor Ray. `orchestration` wraps
-each function in a Dagster asset: load inputs, call the function, write the output.
-`serving` loads the same saved outputs and calls the same functions.
+DataFrames and dataclasses. They import neither Dagster nor Ray. `steps.py` gives each
+pipeline step one function that loads its inputs, calls the core and writes its outputs.
+`orchestration` wraps each of those in a Dagster asset, and the command line calls the
+same functions. `serving` loads the same saved outputs and calls the same functions.
 
 **B. Framework-centric.**
 The logic lives inside Dagster asset bodies. Dagster IO managers persist outputs in their
@@ -32,9 +33,9 @@ report) that could drift apart. A gives each piece of state one owner.
 - **Configuration and file locations**: only `config.py`. Every artifact path is a
   property of `ArtifactPaths`. Relative paths resolve against the repo root, because
   Ray workers and Dagster run processes do not share the shell's working directory.
-- **Data validation**: one registry of named rules in `data/validate.py`. The pipeline
-  raises when any rule fails, and the Dagster stage turns each rule into its own asset
-  check. One rulebook, two callers.
+- **Data validation**: one registry of named rules in `data/validate.py`. The command
+  line raises when any rule fails, and the `clean_sales` asset records each rule as its
+  own asset check. One rulebook, two callers.
 - **Emission math**: one function in `emissions` turns factors into "kg CO2e per unit on
   this lane / from this factory". The optimizer prices those coefficients in its
   objective, and the emissions report multiplies the same coefficients by the chosen
@@ -253,6 +254,107 @@ Purchased goods make 0.04 t of that, their only move at any price tried.
 To make a carbon price matter here, the model needs supplier-specific factors or
 choices it does not have today, such as other suppliers or other products.
 
+## Orchestration: assets over our own files
+
+`orchestration/definitions.py` declares six Dagster assets, one per step. They run in
+this order:
+
+    raw_sales -> clean_sales -> demand_forecast -> network_plan -> emissions_estimate
+              -> tradeoff_report
+
+`make pipeline` materializes all six. `make dagster` starts the UI and the schedule
+daemon on http://127.0.0.1:3000. The module's docstring explains what an asset is and
+what Dagster can do with one that a task scheduler cannot.
+
+**One function per step, shared by the command line and Dagster.** Each step reads the
+files of the steps before it, calls the core packages, and writes its own files. That
+I/O carries rules of its own, such as "clean sales are written only after they pass
+validation". Before this stage it lived in each `__main__.py`. If the assets had copied
+it, the rule would live in two places. So `steps.py` holds one function per asset,
+named after it. Each `python -m costcarbon.<step>` calls it and prints a summary. Each
+asset calls it and attaches a few numbers to the asset as metadata. Run on the same
+data, the two write byte-identical files. This stage checked all nine of them, and
+`plan_summary.json`, which differs only in its solve time. `steps.py` imports the three
+heaviest libraries (statsforecast, datasetsforecast and matplotlib) inside the steps
+that use them. Without that, `python -m costcarbon.emissions` took 1.24 s instead of
+0.38 s, loading libraries for steps it does not run.
+
+**No IO managers.** Dagster's usual pattern is that an asset returns a value and an IO
+manager stores it, in a format and place the IO manager chooses. That is shape B from
+the top of this file. Here `config.ArtifactPaths` owns every location, and the API
+reads the files without Dagster. So no asset returns a value. Each asset names the
+assets it reads with `deps`, which gives Dagster the graph, and returns
+`MaterializeResult` with metadata only.
+
+Each asset declares the assets whose files it reads. `tradeoff_report` reads the
+network and the demand forecast, so Dagster marks it stale when either changes. It
+also depends on `emissions_estimate`, whose file it does not read. That edge puts it
+last, so a break in the emission math fails a step that takes 0.05 s, before the sweep
+spends six solves.
+
+**The data-quality checks run inside `clean_sales`.** Dagster's usual blocking check is
+a separate `@asset_check` that runs after the asset has written its file. A failed
+check stops everything downstream, but the bad `clean_sales.parquet` is already on disk
+for the API, and for any rerun of a later step, to read. That breaks the rule above.
+
+| | Separate `@asset_check` | Checks inside the asset (chosen) |
+|---|---|---|
+| Bad clean sales written to disk | Yes, before the check runs | No, the last good file stays |
+| Steps downstream run | No, when the check is blocking | No, the asset raises |
+| The UI shows which rule failed | Yes | Yes |
+| Dagster records a new materialization | Yes | No |
+
+So `steps.clean_sales` validates before it writes. The asset declares one blocking
+`AssetCheckSpec` per entry in `validate.RULES`, built from the registry, records one
+`AssetCheckResult` per rule, and raises `DataValidationError` if any rule failed. We
+prototyped the pattern on Dagster 1.13.34 before building it. Then we ran it on a copy
+of the data directory, with one negative sale written into the copy's M5 cache.
+`make pipeline` recorded five checks passed, and `no_negative_sales` failed with the
+series named. The run failed at `clean_sales`, no later step started, and the copy's
+`clean_sales.parquet` stayed byte-identical.
+
+When the schema is wrong, `validate_sales` reports `expected_columns` alone, because
+the other rules would read missing or mistyped columns. The asset records each other
+rule as failed, with the message "not run: the schema check failed". The alternative is
+to leave those checks without a result. In a failed run, Dagster shows such a check as
+"execution failed", which says the rule itself crashed. Dagster shows a check as
+"skipped" only when the run succeeds, and this run cannot succeed.
+
+**A daily schedule, and why rerunning is safe.** The `pipeline` job runs every asset at
+06:00 UTC. M5 is fixed history, every step is seeded, and `storage` replaces every file
+atomically, so each run converges to the same outputs. Rerunning is idempotent. The
+schedule is where a live sales feed would plug in: `raw_sales` would read yesterday's
+sales, and the rest of the graph would follow. A schedule fires only while the Dagster
+daemon runs. `make dagster` starts it. Dagster creates schedules switched off unless
+told otherwise, so this one is declared on.
+
+**One process for the whole run.** Measured on a 16 GB laptop, with the M5 cache
+already on disk, three runs each:
+
+| | Wall time | Peak RAM |
+|---|---|---|
+| The five `python -m` commands, one after another | 4.9 s (1.8 + 1.1 + 0.5 + 0.4 + 1.1) | 4.6 GB, data prep |
+| `make pipeline`, Dagster's default executor | 9.6 s | 4.5 GB |
+| `make pipeline`, in-process executor (chosen) | 4.4 to 4.6 s | 4.6 GB |
+
+The commands measured 5.5 s in all (2.2 + 1.3 + 0.5 + 0.4 + 1.1) when each step was
+built. The table's numbers come from one session, so they compare like with like.
+
+Dagster's default executor starts a new process for each step. Each one starts Python,
+imports Dagster and the pipeline's definitions (0.57 s in a fresh process), and sets
+up the step before the step runs. In one run of the default executor the six steps
+took 3.3 s of the 8.6 s that the executor ran. The other 5.3 s is six process starts,
+about 0.9 s each. The in-process executor pays that once. It is also faster than the
+five commands run by hand, which start five processes.
+
+A process per step buys two things this pipeline does not use. One is parallel runs of
+branches that do not depend on each other, and this graph is a line. The other is
+isolation, and the one outside program the pipeline runs, the CBC solver, already runs
+in a process of its own. Peak memory is the same either way, set by `raw_sales`
+reading all 47.6 million rows of M5. In one process it is about 0.1 GB higher, likely
+the other steps' libraries, which stay loaded. If a step ever needs isolation,
+`executor=` in `definitions.py` is the one line to change back.
+
 ## Library notes (checked December 2026)
 
 - **PuLP 4.x** moved its core to Rust and changed the API. Variables are created through
@@ -267,6 +369,13 @@ choices it does not have today, such as other suppliers or other products.
   digits, so a flow of 159,148.644 units comes back as 159,148.64. Demand is rounded to
   whole units for that reason (see `optimization/demand.py`).
 - **Dagster 1.13** supports Python < 3.15, which sets the ceiling.
+- **Dagster 1.13.34, asset checks**: an asset can yield `AssetCheckResult`s and then a
+  `MaterializeResult`. A blocking check that fails without the asset raising still
+  fails the step and holds back downstream, but only after Dagster has recorded the
+  materialization. A planned check with no result shows as "execution failed" when the
+  run fails, and as "skipped" only when it succeeds. Schedules start stopped unless
+  `default_status=DefaultScheduleStatus.RUNNING`. In `--select`, `clean_sales+` is one
+  layer downstream and `clean_sales*` is every layer.
 - **statsforecast 2.1.1**: `TSB` has no default smoothing weights, and any column besides
   `unique_id`, `ds` and `y` is read as an external regressor, so pass only those three.
 - **pandas 2.3 with NumPy 2.5**: `pd.Timedelta(days=n)` raises a NumPy DeprecationWarning

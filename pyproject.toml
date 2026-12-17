@@ -54,6 +54,7 @@ select = ["E", "F", "W", "I", "B", "UP", "SIM", "D100", "D104"]
 testpaths = ["tests"]
 addopts = "-ra"
 
-# Dagster reads this to find the code location for `dagster dev` (wired up in the Dagster stage).
+# Dagster reads this to find the code location when a command names none, such as a bare
+# `dagster dev`. The Makefile names it with -m.
 [tool.dagster]
 module_name = "costcarbon.orchestration.definitions"

@@ -1,33 +1,24 @@
 """Run carbon estimation from the shell: `uv run python -m costcarbon.emissions`.
 
-Where it sits: the entry point for step 4 until the Dagster stage wraps the same
-functions in assets. In: the network, plan flows and plan summary from step 3, and the
-emission factors (the committed file, or Climatiq when CLIMATIQ_API_KEY is set). Out:
-the estimate as JSON and a short summary on stdout.
+Where it sits: the command-line entry point for step 4. It runs the same step function
+(`steps.emissions_estimate`) as the Dagster asset of that name. In: the network, plan
+flows and plan summary from step 3, and the emission factors (the committed file, or
+Climatiq when CLIMATIQ_API_KEY is set). Out: the estimate as JSON and a short summary
+on stdout.
 """
 
-import pandas as pd
-
+from costcarbon import steps
 from costcarbon.config import get_settings
-from costcarbon.emissions.coefficients import emission_coefficients
-from costcarbon.emissions.estimate import estimate_emissions
-from costcarbon.emissions.factors import factor_source
 from costcarbon.optimization.model import PlanSummary
-from costcarbon.optimization.network import Network
-from costcarbon.storage import write_bytes
 
 
 def main() -> None:
     settings = get_settings()
     paths = settings.paths
 
-    network = Network.model_validate_json(paths.network.read_bytes())
-    flows = pd.read_parquet(paths.plan_flows)
+    estimate = steps.emissions_estimate(settings)
+    # Only the summary needs the plan's cost: the estimate is set next to it.
     summary = PlanSummary.model_validate_json(paths.plan_summary.read_bytes())
-
-    coefficients = emission_coefficients(network, factor_source(settings))
-    estimate = estimate_emissions(flows, network, coefficients)
-    write_bytes(estimate.model_dump_json(indent=2).encode(), paths.emissions_estimate)
 
     year = estimate.price_year
     print(

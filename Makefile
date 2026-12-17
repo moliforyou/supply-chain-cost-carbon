@@ -22,8 +22,14 @@ $(DAGSTER_HOME)/dagster.yaml:
 	mkdir -p $(DAGSTER_HOME)
 	printf 'telemetry:\n  enabled: false\n' > $@
 
+# Two Ray switches, both read when Ray is imported, before `serve run` imports the app,
+# so they live here and not in code. Ray sends anonymous usage data unless told not to,
+# and someone who clones this repo to run a demo has not opted in. And under `uv run`,
+# Ray starts workers from a copy of the repo in /tmp/ray with a .venv of their own. The
+# copy leaves out every git-ignored path, so it has no data/, and its .venv takes 1 GB
+# and about 8 s more to start. Off, workers use this checkout and this .venv.
 serve:  ## Start the Ray Serve API on http://127.0.0.1:8000
-	@echo "Not wired yet: the Ray Serve stage adds this." && exit 1
+	RAY_USAGE_STATS_ENABLED=0 RAY_ENABLE_UV_RUN_RUNTIME_ENV=0 uv run serve run costcarbon.serving.app:app
 
 test:
 	uv run pytest

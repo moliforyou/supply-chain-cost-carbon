@@ -355,6 +355,136 @@ reading all 47.6 million rows of M5. In one process it is about 0.1 GB higher, l
 the other steps' libraries, which stay loaded. If a step ever needs isolation,
 `executor=` in `definitions.py` is the one line to change back.
 
+## Serving: one Ray Serve deployment over the saved files
+
+`make serve` starts the API on http://127.0.0.1:8000. `serving/service.py` is the plain
+core. It loads the pipeline's files once and answers GET /health, POST /forecast and
+POST /plan as methods over Pydantic models, with no Ray or FastAPI import. Tests call it
+directly. `serving/app.py` is the shell: one Ray Serve deployment whose FastAPI routes
+each call one method and map its errors to 404 or 422.
+
+**What it loads.** `forecaster.pkl`, `demand_forecast.parquet` and `network.json`, 0.9
+MB in all, plus the committed factor file. It never trains and never writes. A test
+checks that the data dir is byte-identical after a load and one call to each endpoint.
+A missing file stops the replica at startup with the file's path and "Run `make
+pipeline` first."
+
+**Load, not retrain, and not for speed.** Measured on the 150 series, warm:
+
+| | Time |
+|---|---|
+| Backtest of five models | 0.03 s |
+| Refit of the chosen models | 0.03 s |
+| Whole forecasting step, files included | 0.10 s |
+| Import the service's libraries, fresh process | 0.85 s |
+| `Service.load`, libraries already imported | 0.04 s |
+| One forecast, in process | 0.14 ms |
+| POST /forecast over HTTP, median of 200 | 2.2 ms |
+
+Refitting per request would make /forecast about 45 times slower and still fast. The
+API loads the saved models for three other reasons. The saved model is the one the
+backtest chose and scored. Its forecast is, to the last digit, the file every plan was
+made from. And the API needs no training data. At M5's full 30,490 series the step
+would take about 20 s, if it grows linearly with series (inferred, not measured).
+
+**/plan solves per request.** The carbon price is the request, so no file could hold
+the answer. It calls `plan_network` with a `CarbonPrice`, then `estimate_emissions`
+with the same coefficients, the two calls one row of `tradeoff/sweep.py` makes. On the
+real data, /plan at 0 USD/t returns the cash cost of `plan_summary.json` and the tonnes
+of `emissions_estimate.json`, and at 400 USD/t the 400 row of `tradeoff.parquet`. The response leads with `cash_usd`,
+then `carbon_usd`, the internal charge, and leaves out the objective, their sum.
+
+**Two caps on the request.** The forecast horizon is 1 to 28 days,
+`Settings.forecast_horizon`, because the backtest measured accuracy only that far. A
+longer horizon is a 422 in the shape of FastAPI's own validation errors, so a client
+parses one format. The carbon price is 0 to 10,000 USD/t. Past about 2,400 USD/t the
+plan no longer changes. And CBC stops within 0.01% of the objective: at 10^9 USD/t that
+is 145 million USD, 40 times the plan's whole cash cost, so cash could not shape the
+plan.
+
+**One deployment, not two.**
+
+| | One deployment (chosen) | /plan in a deployment of its own |
+|---|---|---|
+| Processes | One replica | Two, and a handle call per /plan |
+| Scale /plan's replicas and CPUs alone | No | Yes |
+| Worth it when | One laptop, light traffic | Plan traffic needs more CPU than forecasts |
+
+**/plan does not block /health.** The routes are `def`. FastAPI runs a `def` route on a
+worker thread, so the event loop stays free while CBC solves. Measured on one replica,
+with one client solving /plan at 400 USD/t back to back for 5 s and another polling
+/health:
+
+| /health latency | Median | p95 | Max | Calls |
+|---|---|---|---|---|
+| Idle | 1.4 ms | 1.6 ms | 2.1 ms | 200 |
+| During /plan, `def` route (chosen) | 1.8 ms | 7.8 ms | 44.3 ms | 551 |
+| During /plan, `async def` route | 62.7 ms | 98.0 ms | 99.4 ms | 66 |
+
+The `async def` variant ran the solve on the event loop, so /health waited out each
+solve. The tail that remains with `def` routes is likely the solve's thread holding the
+GIL while it builds the model and reads the answer back (inferred).
+
+**Load once, at replica start.**
+
+| | Restart replicas (chosen) | Reload per request | Reload when a file changes |
+|---|---|---|---|
+| All files from one run | Yes, after the run ends | No | No |
+| Cost per request | None | 0.04 s load per call | None |
+| A new run reaches the API | On restart or redeploy | At once | At once |
+
+`storage` replaces each file atomically, but the pipeline writes its files one after
+another. A reload between two writes could pair a new forecaster with an old network.
+So a new run reaches the API when `make serve` restarts, or by a redeploy to a running
+cluster, which Ray Serve rolls out replica by replica.
+
+**Ray's uv hook.** Under `uv run`, Ray 2.61 starts workers from a copy of the repo
+unless `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0`:
+
+| | Hook on (Ray's default under `uv run`) | Hook off (`make serve`) |
+|---|---|---|
+| Code the replica runs | A copy in /tmp/ray/session_*/runtime_resources/ | This checkout |
+| Its `data/` | None at all, the committed factor file included | Present |
+| Its Python | A new 1.0 GB .venv in the copy | This .venv |
+| `serve.run` (the prototype's measure) | 10.4 s | 1.9 s |
+| Outcome | The replica refuses to start and names the fix | Serves |
+
+The copy leaves out every git-ignored path. Git tracks `data/reference/` through a `!`
+rule in `.gitignore`, and the copy still has no `data/`. Ray reads the switch when it is
+imported, and `serve run` imports Ray before it imports the app: a probe module that
+set the variable found `ray._private.ray_constants` already loaded and the hook still
+on. So the switch is in the Makefile, and `tests/conftest.py` sets it before any test
+imports Ray. For a hand-typed `uv run serve run`, the replica checks whether it runs
+from a `working_dir` runtime env, Ray's record of the copy, and stops with a message
+that says to use `make serve`. It cannot compare `config.PROJECT_ROOT`: Ray pickles the
+deployment class by value, with the driver's values of the names it uses, so a replica
+reads the driver's root.
+
+**Measured startup.** `make serve` to the first 200 from /health took 6.9 to 7.0 s in
+four runs. Where it goes, from one run's log and from the two imports timed alone:
+
+| Step | Time | Measured by |
+|---|---|---|
+| Import the `serve` command | 0.65 s | Alone, 3 runs |
+| Import the app in the driver | 0.71 s | Alone, 3 runs |
+| `ray.init`: GCS, raylet, dashboard | about 2.6 s | Log |
+| Serve controller and HTTP proxy | 1.5 s | Log |
+| Replica: imports, then `Service.load` | 1.2 s | Log |
+
+The rest, about 0.3 s, is make, uv and Python starting.
+
+**Measured request latency**, over HTTP from a keep-alive client on the same laptop:
+
+| Endpoint | Calls | Median | p95 | Max |
+|---|---|---|---|---|
+| GET /health | 200 | 1.4 ms | 1.6 ms | 2.1 ms |
+| POST /forecast, 28 days | 200 | 2.2 ms | 2.6 ms | 3.3 ms |
+| POST /plan, 0 USD/t | 30 | 97.2 ms | 142.8 ms | 143.6 ms |
+| POST /plan, 400 USD/t | 30 | 67.8 ms | 103.9 ms | 114.8 ms |
+
+CBC's own `solve_seconds` were 0.089 to 0.096 s at 0 USD/t and 0.058 s at 400, so the
+solver is nearly all of /plan. Building the model and scoring emissions add about 4 ms.
+
 ## Library notes (checked December 2026)
 
 - **PuLP 4.x** moved its core to Rust and changed the API. Variables are created through
@@ -380,3 +510,15 @@ the other steps' libraries, which stay loaded. If a step ever needs isolation,
   `unique_id`, `ds` and `y` is read as an external regressor, so pass only those three.
 - **pandas 2.3 with NumPy 2.5**: `pd.Timedelta(days=n)` raises a NumPy DeprecationWarning
   about the generic timedelta unit. `pd.Timedelta(n, unit="D")` does not.
+- **Ray 2.61 (Serve, FastAPI 0.168)**: under `uv run`, Ray copies the repo into /tmp/ray
+  for its workers unless `RAY_ENABLE_UV_RUN_RUNTIME_ENV=0`, read when Ray is imported
+  (see "Ray's uv hook" above). `serve run` imports Ray, then the app, then calls
+  `ray.init`. `@serve.ingress` works with routes declared as methods of the deployment
+  class. The deployment class is pickled by value. `serve run` exits 0
+  even when the deployment fails to start. Importing `ray.serve` raises 18
+  `PydanticDeprecatedSince20` warnings from Ray's own config module, and `ray.shutdown`
+  leaves the reaper process's stdin pipe open, a `ResourceWarning`. pytest applies a
+  command-line `-W error` after the ini `filterwarnings`, so `tests/test_serving_app.py`
+  exempts the first around its import and the second with a module mark. A stopping
+  replica waits `graceful_shutdown_wait_loop_s`, 2 s by default, for requests in flight.
+  `RAY_USAGE_STATS_ENABLED=0` turns off Ray's anonymous usage reporting.

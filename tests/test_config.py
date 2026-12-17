@@ -15,6 +15,7 @@ def clean_env(monkeypatch):
         "COSTCARBON_FORECAST_HORIZON",
         "COSTCARBON_SOLVER_TIME_LIMIT_SECONDS",
         "COSTCARBON_SOLVER_MIP_GAP",
+        "COSTCARBON_CARBON_PRICES_USD_PER_T",
     ):
         monkeypatch.delenv(name, raising=False)
     return monkeypatch
@@ -68,6 +69,16 @@ def test_solver_limits_default_and_reject_impossible_values(clean_env):
         make_settings()
     clean_env.delenv("COSTCARBON_SOLVER_MIP_GAP")
     clean_env.setenv("COSTCARBON_SOLVER_TIME_LIMIT_SECONDS", "0")
+    with pytest.raises(ValidationError):
+        make_settings()
+
+
+def test_carbon_prices_start_at_zero_and_read_a_json_list(clean_env):
+    assert make_settings().carbon_prices_usd_per_t[0] == 0
+
+    clean_env.setenv("COSTCARBON_CARBON_PRICES_USD_PER_T", "[0, 25, 75]")
+    assert make_settings().carbon_prices_usd_per_t == (0, 25, 75)
+    clean_env.setenv("COSTCARBON_CARBON_PRICES_USD_PER_T", "[0, -25]")
     with pytest.raises(ValidationError):
         make_settings()
 

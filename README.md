@@ -3,7 +3,7 @@
 Raw retail sales in, a cost- and carbon-aware distribution plan out, served over an API.
 
 > **Work in progress.** Built in stages. Done so far: repo skeleton, data prep, demand
-> forecasting, network optimization, carbon estimation.
+> forecasting, network optimization, carbon estimation, cost vs carbon trade-off.
 > The full README (sample output, how to run, limits) comes with the docs stage.
 
 The distribution network (factories, DCs, lanes, costs) is **synthetic**: generated from
@@ -18,6 +18,7 @@ uv run python -m costcarbon.data   # download M5, sample 150 series, clean, vali
 uv run python -m costcarbon.forecasting   # backtest, pick a model per series, refit, save 28-day forecast
 uv run python -m costcarbon.optimization  # synthetic network, choose DCs and lanes at least cost, save the plan
 uv run python -m costcarbon.emissions     # t CO2e of the plan: freight by tonne-km, purchases by spend
+uv run python -m costcarbon.tradeoff      # re-plan at several carbon prices, save a cost vs t CO2e table and chart
 uv run python scripts/build_emission_factors.py  # rebuild the factor file from the EPA and BLS downloads
 ```
 

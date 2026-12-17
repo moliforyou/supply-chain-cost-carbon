@@ -4,8 +4,9 @@ Where it sits: every stage that saves an artifact calls this module. Data prep s
 raw subset and clean sales with `write_parquet`, and forecasting saves its forecast the
 same way and its fitted models with `write_bytes`. Optimization saves its flows with
 `write_parquet` and the network and plan summary, as JSON, with `write_bytes`, and
-emissions saves its estimate the same way. In: a DataFrame or bytes, and a target path
-from `config.ArtifactPaths`. Out: a file at that path.
+emissions saves its estimate the same way. The trade-off step saves its table with
+`write_parquet` and its chart, a PNG, with `write_bytes`. In: a DataFrame or bytes, and
+a target path from `config.ArtifactPaths`. Out: a file at that path.
 
 Why Parquet and not CSV: Parquet stores each column's type, so dates come back as dates
 and strings as strings, with no parsing rules for the reader to repeat. It is columnar

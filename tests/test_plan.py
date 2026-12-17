@@ -61,7 +61,11 @@ def test_cost_breakdown_adds_up_to_the_objective():
     assert costs.purchase_usd == pytest.approx(20)
     assert costs.inbound_shipping_usd == pytest.approx(100)
     assert costs.outbound_shipping_usd == pytest.approx(10)
-    assert sum(costs.model_dump().values()) == pytest.approx(plan.summary.objective_usd)
+    # No carbon price: no carbon charge, and the plan's cash cost is the whole objective.
+    assert costs.carbon_usd == 0
+    assert plan.summary.carbon_price_usd_per_t == 0
+    assert costs.cash_usd == pytest.approx(230)
+    assert plan.summary.objective_usd == pytest.approx(230)
 
 
 def mirrored(fixed_a: float, fixed_b: float):

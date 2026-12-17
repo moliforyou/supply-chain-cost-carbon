@@ -39,7 +39,9 @@ def main() -> None:
     factories = {factory.id for factory in network.factories}
     inbound = plan.flows[plan.flows["origin"].isin(factories)]
     by_mode = inbound.groupby("mode")["units"].sum()
-    costs = summary.costs.model_dump()
+    # This entry point plans without a carbon price, so the objective is the cash cost
+    # and its four parts are the whole breakdown.
+    costs = summary.costs.model_dump(exclude={"carbon_usd", "cash_usd"})
     gap = "n/a" if summary.mip_gap is None else f"{summary.mip_gap:.2%}"
     print(
         f"network:          synthetic (seed {settings.seed}), {len(network.factories)} "

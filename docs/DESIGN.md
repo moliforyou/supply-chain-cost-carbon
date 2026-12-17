@@ -129,7 +129,7 @@ Two choices worth knowing:
   the base network, the relaxation's bound lands 3,750 USD below the optimum as built,
   22,100 USD below without the tightening, and 67,900 USD below with a big-M of 10^9.
 - Every lane is priced by one function, `lane_cost_per_unit`. The objective and the
-  cost breakdown both use it. The carbon stage adds a second term beside it: carbon
+  cost breakdown both use it. A carbon price adds a second term beside it: carbon
   price x the lane's kg CO2e per unit from `emissions/coefficients.py`.
 
 Rail lanes carry a handling charge per tonne and a lower rate per tonne-km than truck,
@@ -152,8 +152,8 @@ Scope 3 category 4 (upstream transportation and distribution), purchases categor
 **Coefficients, not totals.** `emissions/coefficients.py` is the only code that does
 emission math. It turns factors into kg CO2e per unit moved on each (lane, category)
 and per unit bought from each (factory, category), keyed like the optimizer's decision
-variables. The report multiplies them by the plan's flows. The carbon price stage will
-multiply the same coefficients by a price in the objective. The two cannot drift apart.
+variables. The report multiplies them by the plan's flows. The optimizer multiplies
+the same coefficients by a carbon price in its objective. The two cannot drift apart.
 
 **One factor file, built by a script.** No factor, GWP or price index is typed by hand.
 `scripts/build_emission_factors.py` downloads the EPA and BLS sources, checks the EPA
@@ -179,10 +179,79 @@ key makes purchased goods come out higher.
 
 **On the base plan (seed 42)** the estimate is 1,448 t CO2e per 28 days. Purchased goods
 are 1,347 t (93%) and freight 101 t. Rail carries 47% of the tonne-km and emits 9% of
-the freight CO2e. Two consequences for the carbon price stage. First, a carbon price
-will push freight toward rail. Second, most of what it prices is spend-based, and a
-spend-based coefficient follows price: a factory that charges 3% less looks 3% greener
-for the same goods. Supplier-specific factors would fix that. Industry averages cannot.
+the freight CO2e.
+
+The next section measures what a carbon price does with this. It moves inbound freight
+to rail and opens a fourth DC, and it leaves purchased goods where they are. The goods
+coefficient is spend-based, so it follows price. A factory that charges 3% less looks
+3% greener for the same goods. On this network that rewards almost nothing. The three
+factories charge within 4% of each other for each category, and demand (1.35 million
+units) needs all three, because any two can make at most 1.2 million. Supplier-specific
+factors would give a carbon price a real difference between factories to act on.
+Industry averages cannot.
+
+## Cost vs carbon trade-off: one carbon price, the same coefficients
+
+**One optional input.** `optimization.model.CarbonPrice` holds an internal carbon price
+in USD per tonne CO2e and the `Coefficients` for the network being planned.
+`plan_network(..., carbon=...)` adds one named term, `carbon_usd`, to the objective.
+It is the price x the same coefficients x the flows. The objective is still the sum of
+named terms, so the breakdown still adds up to it. The breakdown keeps the two kinds
+of dollars apart. `cash_usd` is what the plan pays. `carbon_usd` is an internal charge
+that no one pays, because an internal carbon price is a shadow price that a company
+sets to plan with. It is not a tax. With no carbon price the term is 0, and the base
+plan is unchanged. A test checks that `carbon_usd` equals the price x the emissions
+report's total for the same plan.
+
+**The weighted-sum method, and what it misses.** Each carbon price weighs cash against
+emissions one way, and its plan is one point on the frontier of cost against
+emissions. The frontier is the set of plans that no other plan beats on both cash and
+emissions. `tradeoff/sweep.py` re-plans at each price in
+`Settings.carbon_prices_usd_per_t` and scores every plan with `emissions.estimate`.
+A weighted sum finds only the frontier's corner points. Opening a DC is a yes or no
+decision, so the frontier has gaps that no price lands in. Re-planning every 5 USD/t
+from 0 to 1,000, and every 400 USD/t from 1,200 to 3,200, gives six plans in all. The plan
+changes between 70 and 75 USD/t, 105 and 110, 215 and 220, 375 and 380, and 2,000 and
+2,400. So between the 200 USD/t plan (1,433.9 t) and the 400 USD/t plan (1,407.7 t),
+the only other corner is the plan for 220 to 375 USD/t (1,419.6 t). It opens the fourth
+DC with half of inbound units on rail. An epsilon-constraint model, "minimize cash
+cost subject to emissions <= cap", finds the plans between corners, one cap per solve.
+It is the next step.
+
+**Measured on the base network** (seed 42, local factors, the default prices):
+
+| USD per t | Cash USD | t CO2e | Freight t | Goods t | Rail share of inbound units | USD per t avoided | DCs opened |
+|---|---|---|---|---|---|---|---|
+| 0 and 50 | 3,461,214 | 1,448.0 | 101.4 | 1,346.6 | 28% | n/a | Riverside, Dallas, Joliet |
+| 100 | 3,461,626 | 1,442.5 | 95.9 | 1,346.6 | 36% | 75 | Riverside, Dallas, Joliet |
+| 200 | 3,462,556 | 1,433.9 | 87.3 | 1,346.6 | 50% | 95 | Riverside, Dallas, Joliet |
+| 400 and 800 | 3,470,174 | 1,407.7 | 61.1 | 1,346.6 | 70% | 222 | Riverside, Reno, Dallas, Joliet |
+
+USD per t avoided is the average abatement cost. It is the extra cash over the
+no-price plan for each tonne avoided. It stays below the price, because each plan takes only cuts that
+cost less than the price per tonne. `tradeoff/sweep.py` gives the proof. CBC reports
+the 800 USD/t solve as `GapLimit` with a gap of 8 x 10^-14, which is a proven optimum
+up to rounding.
+
+**About 3% of these emissions respond to any carbon price.** 400 USD/t cuts 40.3 t of
+1,448 t (2.8%) for 8,960 USD more cash (0.26%). The rest cannot move, and re-solving
+with emissions alone as the objective shows why:
+
+| Objective | t CO2e | Freight t | Goods t |
+|---|---|---|---|
+| Cash cost (the base plan) | 1,448.0 | 101.4 | 1,346.6 |
+| Purchased-goods emissions only | 1,625.9 | 281.7 | 1,344.3 |
+| Freight emissions only | 1,409.8 | 57.1 | 1,352.7 |
+| All emissions | 1,407.0 | 60.1 | 1,346.9 |
+
+Purchased goods are 93% of the total, and every unit has to be bought somewhere. The
+factory mix with the lowest goods emissions is only 2.4 t below the base plan. Freight
+can fall about 44 t. No plan emits less than 1,407.0 t, 41.0 t (2.8%) below the base
+plan, and 400 USD/t already reaches 40.3 t of that. Prices above it buy almost nothing.
+The plan does not change again until past 2,000 USD/t, and then it saves 0.07 t.
+Purchased goods make 0.04 t of that, their only move at any price tried.
+To make a carbon price matter here, the model needs supplier-specific factors or
+choices it does not have today, such as other suppliers or other products.
 
 ## Library notes (checked December 2026)
 

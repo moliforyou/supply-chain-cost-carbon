@@ -102,6 +102,14 @@ class ArtifactPaths:
     def emissions_estimate(self) -> Path:
         return self.reports / "emissions_estimate.json"
 
+    @property
+    def tradeoff_table(self) -> Path:
+        return self.reports / "tradeoff.parquet"
+
+    @property
+    def tradeoff_chart(self) -> Path:
+        return self.reports / "tradeoff.png"
+
 
 class Settings(BaseSettings):
     """Runtime configuration. Override any field with a COSTCARBON_<FIELD> variable."""
@@ -134,6 +142,13 @@ class Settings(BaseSettings):
     # bound the cost of a larger network or an API request.
     solver_time_limit_seconds: PositiveInt = 30
     solver_mip_gap: NonNegativeFloat = 1e-4
+
+    # Internal carbon prices, USD per tonne CO2e, that the trade-off sweep plans at. The
+    # first must be 0: every other plan is compared with the one that ignores carbon.
+    # Chosen from the base network (seed 42): nothing moves until between 50 and 100,
+    # rail takes more inbound freight through 200, a fourth DC opens between 200 and
+    # 400, and nothing moves again until past 2,000. 800 is there to show that.
+    carbon_prices_usd_per_t: tuple[NonNegativeFloat, ...] = (0, 50, 100, 200, 400, 800)
 
     # Read from the bare name CLIMATIQ_API_KEY (no prefix) because that is the name the
     # Climatiq docs use. SecretStr keeps the key out of logs and reprs.

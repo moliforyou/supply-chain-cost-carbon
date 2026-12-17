@@ -1,7 +1,8 @@
 # Design decisions
 
-The shape of the codebase, the alternative we rejected, and why. `HOW_IT_WORKS.md`
-(written last) walks one request end to end. This file covers the structural choices.
+The shape of the codebase, the alternative we rejected, and why.
+[HOW_IT_WORKS.md](HOW_IT_WORKS.md) walks one request end to end. This file covers the
+structural choices.
 
 ## Two shapes we considered
 
@@ -158,10 +159,65 @@ the same coefficients by a carbon price in its objective. The two cannot drift a
 
 **One factor file, built by a script.** No factor, GWP or price index is typed by hand.
 `scripts/build_emission_factors.py` downloads the EPA and BLS sources, checks the EPA
-files' sha256, and writes `data/reference/emission_factors.csv`: one row per factor
-with its source, version, URL and the row it came from. The transport rows also carry
-the arithmetic from CO2, CH4 and N2O to CO2e per tonne-km. A rerun rebuilds the file
-byte for byte. The README lists the sources.
+files' sha256, and writes
+[`data/reference/emission_factors.csv`](../data/reference/emission_factors.csv): one
+row per factor with its source, version, URL and the row it came from. The transport
+rows also carry the arithmetic from CO2, CH4 and N2O to CO2e per tonne-km. A rerun
+rebuilds the file byte for byte. Run `uv run python scripts/build_emission_factors.py`
+when a source publishes a new edition. The sources below were retrieved 2026-12-16.
+
+| Used for | Dataset | Version |
+|---|---|---|
+| Purchased goods (Scope 3 category 1), spend-based | US EPA Supply Chain GHG Emission Factors | v1.3.0, NAICS-6, kg CO2e per 2022 USD, purchaser price |
+| Freight (Scope 3 category 4), activity-based | US EPA GHG Emission Factors Hub | 2025 edition: Table 8 short ton-mile rows, Table 11 GWPs |
+| Dollars of one year into another | US BLS CPI-U, all items, not seasonally adjusted, via FRED (`CPIAUCNS`) | Annual averages of the monthly values, 2011 to 2024 |
+
+The build reads each source from one file:
+
+- **EPA Supply Chain v1.3.0.**
+  [CSV](https://pasteur.epa.gov/uploads/10.23719/1531143/SupplyChainGHGEmissionFactors_v1.3.0_NAICS_CO2e_USD2022.csv),
+  sha256 `6025a14c4fe16675735efba1683030e4d36011e3973f3c4261f8231aa69c002f`
+  ([catalog](https://catalog.data.gov/dataset/supply-chain-greenhouse-gas-emission-factors-v1-3-by-naics-6),
+  [documentation](https://pasteur.epa.gov/uploads/10.23719/1531143/documents/Aboutv1.3SupplyChainGHGEmissionFactors.docx)).
+  The file is a US government work, so a copy is committed in
+  [`data/reference/epa/`](../data/reference/epa/). The factors can be checked against
+  it even if EPA moves the file.
+- **EPA GHG Emission Factors Hub 2025.**
+  [xlsx](https://www.epa.gov/system/files/other-files/2025-01/ghg-emission-factors-hub-2025.xlsx),
+  sha256 `43afb91d79b2ae765b3a447549d9e1021a144a407cec5eb804be9fcf69a668a7`. It is not
+  committed (1 MB). The build script checks the hash.
+- **CPI-U.** [FRED CSV](https://fred.stlouisfed.org/graph/fredgraph.csv?id=CPIAUCNS).
+  It has no fixed hash, because the file gains a row every month. 2025 is left out. The
+  series has no October 2025 value, so 2025 has no full-year average.
+
+**What the factors assume.**
+
+- **Category to industry, an assumption.** FOODS is NAICS 311999 All Other
+  Miscellaneous Food Manufacturing, HOUSEHOLD is 325611 Soap and Other Detergent
+  Manufacturing, and HOBBIES is 339930 Doll, Toy, and Game Manufacturing.
+- **Without margins.** EPA gives each spend factor with and without the emissions of
+  the margins between producer and buyer, which are transport, wholesale and retail.
+  The plan buys at the factory gate and counts its own freight, so it uses the factor
+  without margins. The factor with margins would count freight twice. One mismatch
+  remains. The factor is per dollar of purchaser price, and our spend is a factory-gate
+  price, so purchased goods run somewhat low.
+- **Dollar year.** The spend factors are per 2022 dollar. The network's prices are 2016
+  dollars, set at 75% of M5's median shelf prices from mid-2015 to mid-2016. Spend is
+  multiplied by the CPI-U ratio 292.655 / 240.007 = 1.219. EPA recommends a price index
+  for the specific commodity, BEA's chain-type prices. BEA does not publish those at
+  this detail after 2022, so CPI-U is a documented simplification.
+- **Freight.** The factors are per ton-mile, not per vehicle-mile. The Hub's notes say
+  ton-mile factors fit goods that share a vehicle with other shippers' freight. They are
+  tank-to-wheel, so they count only the fuel burned in the vehicle. The build converts
+  them to tonne-km with exact units: 1 short ton = 0.90718474 t, and 1 mile = 1.609344 km.
+- **GWPs.** Both EPA sources use IPCC AR5 100-year GWPs. The Hub's Table 11 gives them
+  for freight, and the v1.3.0 documentation states them for the spend factors. The two
+  halves of the estimate are on one basis.
+
+**Newer editions, not used.** v1.4.0 of the supply chain factors and the "2026 Hub" come
+from the Cornerstone Sustainability Data Initiative. It continues EPA's method, but it
+is not EPA. v1.3.0 is EPA's latest release of the supply chain factors, and the 2025
+Hub is the last edition EPA published.
 
 **Two factor sources behind one interface.** `FactorSource` asks three things: kg CO2e
 per dollar for a category, kg CO2e per tonne-km for a mode, and a year's price index.
@@ -175,8 +231,9 @@ per dollar for a category, kg CO2e per tonne-km for a mode, and a year's price i
 
 Climatiq picks the newest and then the highest factor when several match an activity,
 which would mean Cornerstone's continuation of the EPA data rather than EPA's own. So
-each request names the EPA dataset. The margins difference cannot be pinned away, and a
-key makes purchased goods come out higher.
+each request names the EPA dataset and Climatiq data release 40, the latest on
+2026-12-16. The margins difference cannot be pinned away, and a key makes purchased
+goods come out higher.
 
 **On the base plan (seed 42)** the estimate is 1,448 t CO2e per 28 days. Purchased goods
 are 1,347 t (93%) and freight 101 t. Rail carries 47% of the tonne-km and emits 9% of

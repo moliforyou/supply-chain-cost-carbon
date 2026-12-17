@@ -38,8 +38,8 @@ def test_local_factors_are_the_values_in_the_committed_file():
         assert local.price_index(int(row["key"])).value == float(row["value"])
 
 
-# The category mapping the README documents, and the sha256 of the file as EPA publishes
-# it at the URL in the README.
+# The category mapping docs/DESIGN.md documents, and the sha256 of the file as EPA
+# publishes it at the URL in docs/DESIGN.md.
 NAICS = {"FOODS": "311999", "HOUSEHOLD": "325611", "HOBBIES": "339930"}
 EPA_SHA256 = "6025a14c4fe16675735efba1683030e4d36011e3973f3c4261f8231aa69c002f"
 
